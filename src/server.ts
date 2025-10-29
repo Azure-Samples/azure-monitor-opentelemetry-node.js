@@ -16,7 +16,7 @@ let metricCounter = api.metrics.getMeter("testMeter").createCounter("Manual_Metr
 
 // Open Telemetry setup need to happen before instrumented libraries are loaded
 import * as http from "http";
-import * as mysql from "mysql";
+import * as mysql from "mysql2";
 import { EventHubProducerClient } from "@azure/event-hubs";
 import { DefaultAzureCredential } from "@azure/identity";
 
@@ -52,7 +52,7 @@ const connection = mysql.createConnection({
   host: mysqlHost,
   user: mysqlUser,
   password: mysqlPassword,
-  database: mysqlDatabase,
+  database: mysqlDatabase
 });
 
 connection.connect((err: any) => {
@@ -89,7 +89,8 @@ let mongoClient: any;
 
 async function handleMongoConnection(response: any) {
   try {
-    const myDB = mongoClient.db("myStateDB");
+    const client = await mongoClient;
+    const myDB = client.db("myStateDB");
     const myColl = myDB.collection("states");
     const docs = [
        { state: "Washington", coast: "west" },
@@ -101,16 +102,17 @@ async function handleMongoConnection(response: any) {
     console.log(`${insertManyresult.insertedCount} documents were inserted.`);
     for (let id of Object.values(ids)) {
       response.end(`Inserted a document with id ${id}`);
+      break; // Only send one response
     }
   } catch (error) {
     console.error("Error: " + error);
-    response.end("Error code: ", error.code);
+    response.end(`Error code: ${error}`);
   }
 }
 
 try {
   mongoClient = MongoClient.connect(uri);
-  console.log("Connected to Mongo");
+  mongoClient.then(() => console.log("Connected to Mongo"));
 } catch (error) {
   console.error("Mongo error: " + error);
 }
@@ -157,7 +159,9 @@ async function handleRedisConnection(response: any) {
     const myKeyValue = await redisClient.get('mykey');
     console.log(myKeyValue);
 
-    const numAdded = await redisClient.zAdd('vehicles', [
+    // Use timestamp to ensure unique key
+    const timestamp = Date.now();
+    const numAdded = await redisClient.zAdd(`vehicles_${timestamp}`, [
       {
         score: 4,
         value: 'car',
@@ -273,11 +277,11 @@ function handleRequest(request: any, response: any) {
       req.end();
     }
     else if (request.url == '/metric') {
-
       metricCounter.add(1);
+      response.end("Metric incremented");
     }
   });
 }
 
-startServer(8080);
+startServer(8081);
 

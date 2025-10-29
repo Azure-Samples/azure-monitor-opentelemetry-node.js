@@ -1,3 +1,6 @@
+# Docker Compose for OpenTelemetry Demo
+# Note: Some services use linux/amd64 platform to ensure compatibility
+# across all development environments (Intel/AMD and Apple Silicon)
 version: '3'
 volumes:
   my-db:
@@ -6,8 +9,10 @@ services:
   mysql:
     ports:
       - "3306:3306"
-    image: mysql:5.7
+    image: mysql:8.0
+    platform: linux/amd64
     restart: always
+    command: --default-authentication-plugin=mysql_native_password
     environment:
       MYSQL_USER: testuser
       MYSQL_PASSWORD: testpassword
@@ -49,6 +54,7 @@ services:
   # Collector
   collector:
     image: otel/opentelemetry-collector-contrib:0.53.0
+    platform: linux/amd64
 #    image: otel/opentelemetry-collector-contrib:latest
     command: ["--config=/conf/collector-config.yaml"]
     volumes:
@@ -63,6 +69,7 @@ services:
   # Zipkin
   zipkin-all-in-one:
     image: openzipkin/zipkin:latest
+    platform: linux/amd64
     ports:
       - "9411:9411"
 
@@ -70,6 +77,7 @@ services:
   prometheus:
     container_name: prometheus
     image: prom/prometheus:latest
+    platform: linux/amd64
     volumes:
       - ./prometheus.yaml:/etc/prometheus/prometheus.yml
     ports:

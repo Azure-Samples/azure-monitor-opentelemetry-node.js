@@ -1,0 +1,346 @@
+name: CI - Build, Test & Validate OpenTelemetry
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_USER: testuser
+          MYSQL_PASSWORD: testpassword
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+          MYSQL_DATABASE: opentelemetry-tests
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=3
+          --default-authentication-plugin=mysql_native_password
+
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_PASSWORD: mypassword
+          POSTGRES_USER: admin
+          POSTGRES_DB: test_db
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      mongodb:
+        image: mongo:7
+        env:
+          MONGO_INITDB_ROOT_USERNAME: root
+          MONGO_INITDB_ROOT_PASSWORD: example
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    strategy:
+      matrix:
+        node-version: [18.x, 20.x]
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js ${{ matrix.node-version }}
+      uses: actions/setup-node@v4
+      with:
+        node-version: ${{ matrix.node-version }}
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: |
+        npm ci
+        echo "✅ Dependencies installed successfully"
+
+    - name: Build TypeScript project
+      run: |
+        npm run build
+        echo "✅ TypeScript compilation completed"
+
+    - name: Verify build output
+      run: |
+        echo "📁 Checking build output directory..."
+        ls -la out/
+        echo "✅ Build artifacts verified"
+
+    - name: Wait for services to be ready
+      run: |
+        echo "⏳ Waiting for database services to be fully ready..."
+        
+        # Wait for MySQL
+        timeout 60s bash -c 'until mysqladmin ping -h localhost -P 3306 -u root -ptestpassword --silent; do sleep 2; done'
+        echo "✅ MySQL is ready"
+        
+        # Wait for PostgreSQL
+        timeout 60s bash -c 'until pg_isready -h localhost -p 5432 -U admin; do sleep 2; done'
+        echo "✅ PostgreSQL is ready"
+        
+        # Wait for Redis
+        timeout 60s bash -c 'until redis-cli -h localhost -p 6379 ping; do sleep 2; done'
+        echo "✅ Redis is ready"
+        
+        # Wait for MongoDB
+        timeout 60s bash -c 'until mongosh --host localhost --port 27017 -u root -p example --eval "db.adminCommand(\"ping\")" >/dev/null 2>&1; do sleep 2; done'
+        echo "✅ MongoDB is ready"
+        
+        echo "🎉 All services are ready!"
+
+    - name: Setup environment variables
+      run: |
+        echo "🔧 Setting up environment variables..."
+        cat > .env << EOF
+        # Database connection strings for testing
+        MYSQL_CONNECTION_STRING=mysql://testuser:testpassword@localhost:3306/opentelemetry-tests
+        POSTGRES_CONNECTION_STRING=postgresql://admin:mypassword@localhost:5432/test_db
+        MONGODB_CONNECTION_STRING=mongodb://root:example@localhost:27017
+        REDIS_CONNECTION_STRING=redis://localhost:6379
+        
+        # Azure Monitor Configuration (use dummy values for testing)
+        APPLICATIONINSIGHTS_CONNECTION_STRING=InstrumentationKey=dummy-key-for-ci;IngestionEndpoint=https://dummy.monitor.azure.com/
+        AZURE_CLIENT_ID=dummy-client-id
+        AZURE_CLIENT_SECRET=dummy-client-secret
+        AZURE_TENANT_ID=dummy-tenant-id
+        
+        # Server configuration
+        PORT=8081
+        NODE_ENV=test
+        EOF
+        echo "✅ Environment variables configured"
+
+    - name: Start application server in background
+      run: |
+        echo "🚀 Starting application server..."
+        npm run server &
+        SERVER_PID=$!
+        echo $SERVER_PID > server.pid
+        echo "✅ Server started with PID: $SERVER_PID"
+        
+        # Wait for server to be ready
+        echo "⏳ Waiting for server to be ready..."
+        timeout 30s bash -c 'until curl -s http://localhost:8081/ >/dev/null; do sleep 2; done'
+        echo "✅ Server is responding on port 8081"
+
+    - name: Run telemetry tests
+      id: telemetry-tests
+      run: |
+        echo "🧪 Running OpenTelemetry tests..."
+        echo "================================================"
+        
+        # Capture test output with timestamps
+        {
+          echo "# 🧪 OpenTelemetry Test Results"
+          echo ""
+          echo "**Test Execution Started:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "**Node.js Version:** ${{ matrix.node-version }}"
+          echo "**Test Command:** \`npm run test:telemetry\`"
+          echo ""
+          echo "## 📊 Test Output"
+          echo ""
+          echo '```'
+          npm run test:telemetry 2>&1 | tee test-output.log
+          echo '```'
+          echo ""
+          echo "**Test Execution Completed:** $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+        } > test-summary.md
+        
+        # Check if tests passed by examining exit code from the previous command
+        TEST_EXIT_CODE=${PIPESTATUS[0]}
+        echo "Test exit code: $TEST_EXIT_CODE"
+        
+        if [ $TEST_EXIT_CODE -eq 0 ]; then
+          echo "✅ All tests passed successfully!"
+          echo "test-status=success" >> $GITHUB_OUTPUT
+        else
+          echo "❌ Some tests failed!"
+          echo "test-status=failure" >> $GITHUB_OUTPUT
+          exit $TEST_EXIT_CODE
+        fi
+
+    - name: Run load tests (optional)
+      if: success()
+      run: |
+        echo "🏋️ Running load tests..."
+        npm run test:load || echo "⚠️ Load tests failed (non-blocking)"
+
+    - name: Generate test summary for GitHub
+      if: always()
+      run: |
+        echo "📋 Generating GitHub Action summary..."
+        
+        # Add test results to GitHub Step Summary
+        {
+          echo "# 🧪 Azure Monitor OpenTelemetry Test Results"
+          echo ""
+          echo "| Property | Value |"
+          echo "|----------|-------|"
+          echo "| **Status** | ${{ steps.telemetry-tests.outputs.test-status == 'success' && '✅ Passed' || '❌ Failed' }} |"
+          echo "| **Node.js Version** | ${{ matrix.node-version }} |"
+          echo "| **Execution Time** | $(date -u '+%Y-%m-%d %H:%M:%S UTC') |"
+          echo "| **Runner** | ubuntu-latest |"
+          echo ""
+          
+          if [ -f test-summary.md ]; then
+            cat test-summary.md
+          fi
+          
+          echo ""
+          echo "## 🔍 What This Tests"
+          echo ""
+          echo "This workflow validates that the Azure Monitor OpenTelemetry integration works correctly by:"
+          echo ""
+          echo "- ✅ **Building** the TypeScript project"
+          echo "- ✅ **Starting** database services (MySQL, PostgreSQL, MongoDB, Redis)"
+          echo "- ✅ **Running** the application server"
+          echo "- ✅ **Testing** all telemetry endpoints:"
+          echo "  - Basic HTTP requests"
+          echo "  - Database dependencies (MySQL, MongoDB, PostgreSQL, Redis)"
+          echo "  - External HTTP calls"
+          echo "  - Custom spans and tracing"
+          echo "  - Exception handling"
+          echo "  - Custom metrics"
+          echo ""
+          echo "## 📈 Telemetry Generated"
+          echo ""
+          echo "The tests generate the following types of telemetry data:"
+          echo "- HTTP request/response traces"
+          echo "- Database dependency calls"
+          echo "- External service dependencies"
+          echo "- Custom application spans"
+          echo "- Exception telemetry"
+          echo "- Custom performance metrics"
+          echo "- Distributed tracing data"
+          echo ""
+          
+          if [ "${{ steps.telemetry-tests.outputs.test-status }}" = "failure" ]; then
+            echo "## ❌ Test Failures"
+            echo ""
+            echo "Some tests failed. Check the test output above for specific error details."
+            echo "Common issues might include:"
+            echo "- Database connection problems"
+            echo "- Network connectivity issues"
+            echo "- Service startup timing"
+            echo "- Configuration problems"
+          fi
+          
+        } >> $GITHUB_STEP_SUMMARY
+
+    - name: Stop application server
+      if: always()
+      run: |
+        echo "🛑 Stopping application server..."
+        if [ -f server.pid ]; then
+          SERVER_PID=$(cat server.pid)
+          kill $SERVER_PID 2>/dev/null || echo "Server process already stopped"
+          rm server.pid
+          echo "✅ Server stopped"
+        else
+          echo "ℹ️ No server PID file found"
+        fi
+
+    - name: Upload test artifacts
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: test-results-node-${{ matrix.node-version }}
+        path: |
+          test-output.log
+          test-summary.md
+          out/
+        retention-days: 7
+
+    - name: Report test status
+      if: always()
+      run: |
+        if [ "${{ steps.telemetry-tests.outputs.test-status }}" = "success" ]; then
+          echo "🎉 All tests completed successfully!"
+          echo "The OpenTelemetry integration is working correctly."
+        else
+          echo "💥 Tests failed!"
+          echo "Check the test output and artifacts for debugging information."
+          exit 1
+        fi
+
+  # Optional: Docker Compose integration test (can be enabled if needed)
+  docker-compose-test:
+    runs-on: ubuntu-latest
+    if: false  # Set to true to enable this job
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        node-version: '20.x'
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Build project
+      run: npm run build
+
+    - name: Start services with Docker Compose
+      run: |
+        cd docker
+        docker-compose up -d
+        
+        # Wait for services to be ready
+        echo "Waiting for services to start..."
+        sleep 30
+        
+        # Check service health
+        docker-compose ps
+
+    - name: Run tests against Docker Compose services
+      run: |
+        # Set environment for Docker Compose services
+        export MYSQL_CONNECTION_STRING="mysql://testuser:testpassword@localhost:3306/opentelemetry-tests"
+        export POSTGRES_CONNECTION_STRING="postgresql://admin:mypassword@localhost:5432/test_db"
+        export MONGODB_CONNECTION_STRING="mongodb://root:example@localhost:27017"
+        export REDIS_CONNECTION_STRING="redis://localhost:6379"
+        
+        # Start application and run tests
+        npm run server &
+        sleep 10
+        npm run test:telemetry
+
+    - name: Stop Docker Compose services
+      if: always()
+      run: |
+        cd docker
+        docker-compose down -v

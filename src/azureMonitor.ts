@@ -2,45 +2,24 @@
 // Licensed under the MIT License.
 import { useAzureMonitor, AzureMonitorOpenTelemetryOptions } from "@azure/monitor-opentelemetry";
 import { trace, metrics, Span, SpanKind, TraceFlags, ProxyTracerProvider } from '@opentelemetry/api';
-import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-http';
+import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-grpc';
 import { registerInstrumentations } from "@opentelemetry/instrumentation";
-import { Resource } from "@opentelemetry/resources";
-import { SEMATTRS_ENDUSER_ID, SEMATTRS_HTTP_CLIENT_IP, SEMRESATTRS_SERVICE_INSTANCE_ID, SEMRESATTRS_SERVICE_NAME, SEMRESATTRS_SERVICE_NAMESPACE, SemanticAttributes, SemanticResourceAttributes } from "@opentelemetry/semantic-conventions";
-import { BatchSpanProcessor, ReadableSpan, SpanProcessor } from "@opentelemetry/sdk-trace-base";
-import { HttpInstrumentationConfig } from "@opentelemetry/instrumentation-http";
+import { emptyResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { BatchSpanProcessor, ReadableSpan, SpanProcessor } from "@opentelemetry/sdk-trace-node";
+import { SEMATTRS_ENDUSER_ID, SEMATTRS_HTTP_CLIENT_IP, SEMRESATTRS_SERVICE_INSTANCE_ID, SEMRESATTRS_SERVICE_NAME, SEMRESATTRS_SERVICE_NAMESPACE } from "@opentelemetry/semantic-conventions";
 import { FsInstrumentation } from '@opentelemetry/instrumentation-fs';
-import { IncomingMessage } from "http";
-import { RequestOptions } from "https";
 
 
 export function initializeTelemetry() {
 
-    // Filter using HTTP instrumentation configuration
-    const httpInstrumentationConfig: HttpInstrumentationConfig = {
-        enabled: true,
-        ignoreIncomingRequestHook: (request: IncomingMessage) => {
-            // Ignore OPTIONS incoming requests
-            if (request.method === 'OPTIONS') {
-                return true;
-            }
-            return false;
-        },
-        ignoreOutgoingRequestHook: (options: RequestOptions) => {
-            // Ignore outgoing requests with /test path
-            if (options.path === '/test') {
-                return true;
-            }
-            return false;
-        }
-    };
-
-    const customResource = Resource.EMPTY;
     // ----------------------------------------
     // Setting role name and role instance
     // ----------------------------------------
-    customResource.attributes[SEMRESATTRS_SERVICE_NAME] = "my-helloworld-service";
-    customResource.attributes[SEMRESATTRS_SERVICE_NAMESPACE] = "my-namespace";
-    customResource.attributes[SEMRESATTRS_SERVICE_INSTANCE_ID] = "my-instance";
+    const customResource = resourceFromAttributes({
+        [SEMRESATTRS_SERVICE_NAME]: "my-helloworld-service",
+        [SEMRESATTRS_SERVICE_NAMESPACE]: "my-namespace",
+        [SEMRESATTRS_SERVICE_INSTANCE_ID]: "my-instance",
+    });
 
     const options: AzureMonitorOpenTelemetryOptions = {
         // Sampling could be configured here
@@ -48,8 +27,7 @@ export function initializeTelemetry() {
         // Use custom Resource
         resource: customResource as any,
         instrumentationOptions: {
-            // Custom HTTP Instrumentation Configuration
-            http: httpInstrumentationConfig,
+            // Built-in instrumentations
             azureSdk: { enabled: true },
             mongoDb: { enabled: true },
             mySql: { enabled: true },
