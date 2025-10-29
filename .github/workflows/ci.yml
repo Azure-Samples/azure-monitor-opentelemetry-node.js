@@ -317,7 +317,7 @@ jobs:
     - name: Start services with Docker Compose
       run: |
         cd docker
-        docker-compose up -d
+        docker compose up -d
         
         # Wait for services to be ready
         echo "Waiting for services to start..."
